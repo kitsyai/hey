@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/kitsyai/hey/internal/cred"
 	"github.com/kitsyai/hey/internal/deploy"
 	"github.com/kitsyai/hey/internal/gh"
 	"github.com/kitsyai/hey/internal/home"
@@ -52,7 +53,8 @@ func removeShim(id string) {
 // cmdBuddy is the errand module: fetch/install native bundles and clone source.
 // buddy never builds by default and never knows a tool's internals — it moves
 // bytes per a manifest (install) or per git (clone). Private sources are
-// authenticated with a named credential resolved from keeper (--cred <name>).
+// authenticated with an explicitly named credential (--cred): a keeper name,
+// env:VAR, prompt, stdin or file:<path> — see internal/cred.
 func cmdBuddy(args []string) error {
 	if len(args) == 0 {
 		return fmt.Errorf("usage: hey buddy <install|update|clone> ...")
@@ -108,12 +110,19 @@ func buddyUpdate(args []string) error {
 // manifest URL), authenticating the manifest and artifact fetches with a keeper
 // credential when --cred is given (private releases). It never launches.
 func buddyInstall(args []string) error {
-	var ref, cred string
+	var ref, credSpec, saveAs string
 	o := deployOpts{}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--cred":
-			cred, i = nextVal(args, i)
+			credSpec, i = credVal(args, i)
+		case "--prompt":
+			credSpec = cred.Prompt
+		case "--save-cred":
+			saveAs, i = nextVal(args, i)
+			if saveAs == "" {
+				return fmt.Errorf("--save-cred needs a keeper name")
+			}
 		case "--channel":
 			o.channel, i = nextVal(args, i)
 		case "--registry":
@@ -133,15 +142,36 @@ func buddyInstall(args []string) error {
 		}
 	}
 	if ref == "" {
-		return fmt.Errorf("usage: hey buddy install <owner/repo|@scope/id|https-manifest-url> [--cred <name>]")
+		return fmt.Errorf("usage: hey buddy install <owner/repo|@scope/id|https-manifest-url> [--cred <name|env:VAR|prompt|stdin|file:path>] [--save-cred <name>]")
+	}
+	if err := cred.Validate(credSpec); err != nil {
+		return err
+	}
+	if saveAs != "" {
+		// Take the credential once from its source, keep it in keeper, and use
+		// (and record) the keeper name from here on so updates need no re-entry.
+		if credSpec == "" {
+			return fmt.Errorf("--save-cred needs a --cred source to save")
+		}
+		if err := cred.Validate(saveAs); err != nil || strings.Contains(saveAs, ":") || saveAs == cred.Prompt || saveAs == cred.Stdin {
+			return fmt.Errorf("--save-cred %q is not a usable keeper name", saveAs)
+		}
+		tok, err := cred.Resolve(credSpec)
+		if err != nil {
+			return err
+		}
+		if err := keeper.Set(saveAs, tok); err != nil {
+			return err
+		}
+		credSpec = saveAs
 	}
 	// An owner/repo ref (e.g. acme/tool) is a source install: read the repo's
 	// checked-in hey.json and fetch the prebuilt binary for this platform.
 	if isRepoRef(ref) {
-		return buddySourceInstall(ref, cred)
+		return buddySourceInstall(ref, credSpec)
 	}
-	if cred != "" {
-		tok, err := keeper.Get(cred)
+	if credSpec != "" {
+		tok, err := cred.Resolve(credSpec)
 		if err != nil {
 			return err
 		}
@@ -167,18 +197,14 @@ func isRepoRef(ref string) bool {
 }
 
 // buddySourceInstall installs a tool from its own repo per an in-repo
-// hey.source.v1 manifest: fetch hey.json (authenticated via keeper), pick the
+// hey.source.v1 manifest: fetch hey.json (authenticated via --cred), pick the
 // prebuilt binary for this platform, verify it, install it, record the bundle,
 // and drop a PATH shim so the tool runs as `<id> <args>` and `hey runner run
 // <id>`. It fetches only the manifest and the one binary — no monorepo clone.
-func buddySourceInstall(repo, cred string) error {
-	var token string
-	if cred != "" {
-		tok, err := keeper.Get(cred)
-		if err != nil {
-			return err
-		}
-		token = tok
+func buddySourceInstall(repo, credSpec string) error {
+	token, err := cred.Resolve(credSpec)
+	if err != nil {
+		return err
 	}
 
 	fmt.Fprintf(os.Stderr, "hey: reading %s hey.json\n", repo)
@@ -231,7 +257,7 @@ func buddySourceInstall(repo, cred string) error {
 	}
 
 	meta := bundleMeta{
-		ID: m.ID, Kind: "source", Repo: repo, Cred: cred,
+		ID: m.ID, Kind: "source", Repo: repo, Cred: cred.Persisted(credSpec),
 		Exec: execName, Current: m.Version, Enabled: true, Updated: time.Now(),
 	}
 	if existing, ok, _ := readMeta(m.ID); ok {
@@ -277,11 +303,13 @@ func installedMatchesSHA(meta bundleMeta, version, wantSHA string) bool {
 // explicitly — runs that build command in the clone. hey never builds on its
 // own; the toolchain must be present and the command is the caller's.
 func buddyClone(args []string) error {
-	var repo, dest, cred, build string
+	var repo, dest, credSpec, build string
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--cred":
-			cred, i = nextVal(args, i)
+			credSpec, i = credVal(args, i)
+		case "--prompt":
+			credSpec = cred.Prompt
 		case "--build":
 			build, i = nextVal(args, i)
 		default:
@@ -299,7 +327,7 @@ func buddyClone(args []string) error {
 		}
 	}
 	if repo == "" {
-		return fmt.Errorf("usage: hey buddy clone <owner/name|https-url> [dest] [--cred <name>] [--build \"<cmd>\"]")
+		return fmt.Errorf("usage: hey buddy clone <owner/name|https-url> [dest] [--cred <name|env:VAR|prompt|stdin|file:path>] [--build \"<cmd>\"]")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		return fmt.Errorf("git is not installed — buddy clone needs git on PATH")
@@ -309,20 +337,15 @@ func buddyClone(args []string) error {
 		dest = repoDir(repo)
 	}
 
-	gitArgs := []string{}
-	if cred != "" {
-		tok, err := keeper.Get(cred)
-		if err != nil {
-			return err
-		}
-		// One-shot -c: the token authenticates this clone but is not written to
-		// the clone's .git/config, so it never persists to disk.
-		gitArgs = append(gitArgs, "-c", "http.extraHeader=Authorization: Bearer "+tok)
+	tok, err := cred.Resolve(credSpec)
+	if err != nil {
+		return err
 	}
-	gitArgs = append(gitArgs, "clone", url, dest)
+	clone := exec.Command("git", "clone", url, dest)
+	clone.Env = gitAuthEnv(os.Environ(), tok)
 
 	fmt.Fprintf(os.Stderr, "hey: cloning %s -> %s\n", url, dest)
-	if err := runInDir("", exec.Command("git", gitArgs...)); err != nil {
+	if err := runInDir("", clone); err != nil {
 		return fmt.Errorf("git clone: %w", err)
 	}
 	fmt.Printf("cloned %s -> %s\n", repo, dest)
@@ -375,6 +398,37 @@ func runInDir(dir string, c *exec.Cmd) error {
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
+}
+
+// credVal reads the value of --cred at index i. `--cred --prompt` is accepted
+// as a spelling of `--cred prompt`.
+func credVal(args []string, i int) (string, int) {
+	if i+1 < len(args) && args[i+1] == "--prompt" {
+		return cred.Prompt, i + 1
+	}
+	return nextVal(args, i)
+}
+
+// gitAuthEnv returns env with a one-shot Authorization header for git, passed
+// through GIT_CONFIG_* (git >= 2.31) rather than `-c` on the command line: a
+// command line is readable by every user on the machine, the environment is
+// not. Nothing is written to the clone's .git/config.
+func gitAuthEnv(env []string, token string) []string {
+	if token == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+3)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") || strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out,
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.extraHeader",
+		"GIT_CONFIG_VALUE_0=Authorization: Bearer "+token,
+	)
 }
 
 // nextVal returns the value after a flag at index i and the advanced index.

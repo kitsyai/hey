@@ -1,11 +1,13 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"strings"
 
+	"golang.org/x/term"
+
+	"github.com/kitsyai/hey/internal/cred"
 	"github.com/kitsyai/hey/internal/keeper"
 )
 
@@ -30,8 +32,9 @@ func cmdKeeper(args []string) error {
 	}
 }
 
-// keeperAuth stores a named credential. Prefer --token-file (a token typed on
-// the command line lands in shell history).
+// keeperAuth stores a named credential. With no --token/--token-file it asks
+// at the terminal with echo off, or reads one line when stdin is a pipe. Avoid
+// --token: a token typed on the command line lands in shell history.
 func keeperAuth(args []string) error {
 	var name, token, tokenFile string
 	for i := 0; i < len(args); i++ {
@@ -64,13 +67,19 @@ func keeperAuth(args []string) error {
 		token = strings.TrimSpace(string(b))
 	}
 	if token == "" {
-		fmt.Fprintf(os.Stderr, "paste token for %q (visible — prefer --token-file): ", name)
-		sc := bufio.NewScanner(os.Stdin)
-		sc.Scan()
-		token = strings.TrimSpace(sc.Text())
+		var err error
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			token, err = cred.ReadSecret(fmt.Sprintf("token for %q (hidden): ", name))
+		} else {
+			token, err = cred.FirstLine(os.Stdin)
+		}
+		if err != nil {
+			return fmt.Errorf("no token provided (%v) — type it at the prompt, pipe it on stdin, or use --token-file <path>", err)
+		}
 	}
-	if token == "" {
-		return fmt.Errorf("no token provided (use --token-file <path> or --token <value>)")
+	token, err := cred.Clean(token)
+	if err != nil {
+		return err
 	}
 	if err := keeper.Set(name, token); err != nil {
 		return err

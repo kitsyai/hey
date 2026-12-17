@@ -13,10 +13,39 @@ hey runner run tool <args> # equivalent
 
 (`--cred` is only needed for a private repo; a public repo installs without it.)
 
+### Credential sources
+
+`--cred` names where the token comes from. hey never looks for a token on its
+own and only sends it to the request that command makes.
+
+| `--cred` value | Source | Stored? |
+|---|---|---|
+| `gh-acme` | a keeper (cnos) credential of that name | in keeper's vault |
+| `env:GH_ACME_PAT` | that environment variable, read at use time | no |
+| `prompt` (also `--prompt`, `--cred --prompt`) | typed at the terminal, echo off | no |
+| `stdin` | first line of standard input | no |
+| `file:/run/secrets/pat` | trimmed file contents | no |
+
+```
+hey buddy install acme/tool --cred env:GH_ACME_PAT          # CI, agent sandboxes, secret stores
+hey buddy install acme/tool --cred prompt                   # type it once, nothing kept
+hey buddy install acme/tool --cred prompt --save-cred gh-acme   # type it once, keep it in keeper
+```
+
+Only the *source* is recorded in the bundle's `meta.json` (`env:GH_ACME_PAT`,
+`prompt`, a keeper name) — never the value — so `hey buddy update` re-reads the
+variable, re-prompts, or re-reads keeper. A piped `stdin` value cannot be read
+twice, so it is recorded as `prompt`. With no terminal, `prompt` refuses and
+points at the non-interactive sources.
+
+The token reaches `git` (buddy clone) and `cnos` (keeper) through the
+environment or stdin, never a command-line argument, and `hey keeper auth`
+reads it with echo off.
+
 ## How it works
 
 1. buddy fetches `hey.json` from the repo via the GitHub **contents API** with the
-   keeper token (`Accept: application/vnd.github.raw`). This reads a single file
+   `--cred` token (`Accept: application/vnd.github.raw`). This reads a single file
    from a private repo without cloning the whole repository.
 2. It picks the `prebuilt` entry for the running platform (`<os>/<arch>`), fetches
    that checked-in binary the same way, and verifies its `sha256` if given.

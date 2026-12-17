@@ -107,14 +107,26 @@ func runInherit(what string, build func() (*exec.Cmd, error)) error {
 	return nil
 }
 
-// Set stores a named secret.
+// Set stores a named secret. The value is piped to cnos on stdin (--stdin),
+// never passed as an argument: a command line is readable by every user on the
+// machine for as long as the process runs.
 func Set(name, value string) error {
+	if strings.ContainsAny(value, "\r\n") {
+		return fmt.Errorf("credential %q must be a single line", name)
+	}
 	if err := ensureProject(); err != nil {
 		return err
 	}
-	return runInherit("cnos secret set", func() (*exec.Cmd, error) {
-		return cnosCmd("secret", "set", name, value, "--local", "--vault", vault)
-	})
+	c, err := cnosCmd("secret", "set", name, "--local", "--vault", vault, "--stdin")
+	if err != nil {
+		return err
+	}
+	c.Stdin = strings.NewReader(value + "\n")
+	c.Stdout, c.Stderr = os.Stderr, os.Stderr
+	if err := c.Run(); err != nil {
+		return fmt.Errorf("cnos secret set: %w", err)
+	}
+	return nil
 }
 
 // Get returns the raw value of a named secret via the cnos Go runtime client
