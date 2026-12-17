@@ -21,7 +21,7 @@ type bundleMeta struct {
 	Channel   string    `json:"channel,omitempty"`
 	URL       string    `json:"url,omitempty"`
 	Repo      string    `json:"repo,omitempty"` // source installs: owner/repo
-	Cred      string    `json:"cred,omitempty"` // source installs: keeper credential name
+	Cred      string    `json:"cred,omitempty"` // source installs: credential source (keeper name, env:VAR, prompt, file:path) — never the value
 	Exec      string    `json:"exec,omitempty"` // basename of the installed executable (source installs)
 	Current   string    `json:"current"`
 	Enabled   bool      `json:"enabled"`
