@@ -115,9 +115,7 @@ func buddyInstall(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--cred":
-			credSpec, i = credVal(args, i)
-		case "--prompt":
-			credSpec = cred.Prompt
+			credSpec, i = nextVal(args, i)
 		case "--save-cred":
 			saveAs, i = nextVal(args, i)
 			if saveAs == "" {
@@ -307,9 +305,7 @@ func buddyClone(args []string) error {
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--cred":
-			credSpec, i = credVal(args, i)
-		case "--prompt":
-			credSpec = cred.Prompt
+			credSpec, i = nextVal(args, i)
 		case "--build":
 			build, i = nextVal(args, i)
 		default:
@@ -398,15 +394,6 @@ func runInDir(dir string, c *exec.Cmd) error {
 	}
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return c.Run()
-}
-
-// credVal reads the value of --cred at index i. `--cred --prompt` is accepted
-// as a spelling of `--cred prompt`.
-func credVal(args []string, i int) (string, int) {
-	if i+1 < len(args) && args[i+1] == "--prompt" {
-		return cred.Prompt, i + 1
-	}
-	return nextVal(args, i)
 }
 
 // gitAuthEnv returns env with a one-shot Authorization header for git, passed

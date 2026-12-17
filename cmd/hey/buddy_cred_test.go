@@ -12,7 +12,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/kitsyai/hey/internal/cred"
 	"github.com/kitsyai/hey/internal/gh"
 	"github.com/kitsyai/hey/internal/home"
 	"github.com/kitsyai/hey/internal/source"
@@ -92,6 +91,8 @@ func TestBuddyInstallRefusesBadCredBeforeAnyRequest(t *testing.T) {
 		{"acme/tool", "--cred", "env:HEY_TEST_NOT_SET_ANYWHERE"},
 		{"acme/tool", "--cred"},
 		{"acme/tool", "--cred", "--channel", "stable"},
+		{"acme/tool", "--cred", "--prompt"},
+		{"acme/tool", "--prompt"},
 		{"acme/tool", "--save-cred", "gh-acme"},
 		{"acme/tool", "--cred", "env:HOME", "--save-cred", "env:X"},
 	} {
@@ -101,15 +102,6 @@ func TestBuddyInstallRefusesBadCredBeforeAnyRequest(t *testing.T) {
 	}
 	if _, ok, _ := readMeta("tool"); ok {
 		t.Fatal("a refused install recorded a bundle")
-	}
-}
-
-func TestCredValPromptSpellings(t *testing.T) {
-	for _, args := range [][]string{{"--cred", "prompt"}, {"--cred", "--prompt"}} {
-		got, i := credVal(args, 0)
-		if got != cred.Prompt || i != 1 {
-			t.Errorf("credVal(%v) = %q, %d", args, got, i)
-		}
 	}
 }
 

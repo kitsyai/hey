@@ -22,7 +22,7 @@ own and only sends it to the request that command makes.
 |---|---|---|
 | `gh-acme` | a keeper (cnos) credential of that name | in keeper's vault |
 | `env:GH_ACME_PAT` | that environment variable, read at use time | no |
-| `prompt` (also `--prompt`, `--cred --prompt`) | typed at the terminal, echo off | no |
+| `prompt` | typed at the terminal, echo off | no |
 | `stdin` | first line of standard input | no |
 | `file:/run/secrets/pat` | trimmed file contents | no |
 
