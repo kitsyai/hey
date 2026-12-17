@@ -73,6 +73,18 @@ func TestResolveRefusals(t *testing.T) {
 	}
 }
 
+func TestKeeperValueIsCleaned(t *testing.T) {
+	stub(t)
+	keeperGet = func(string) (string, error) { return "tok_keeper\n", nil }
+	if got, err := Resolve("gh-acme"); err != nil || got != "tok_keeper" {
+		t.Fatalf("Resolve = %q, %v", got, err)
+	}
+	keeperGet = func(string) (string, error) { return "tok\r\nX-Injected: 1", nil }
+	if got, err := Resolve("gh-acme"); err == nil {
+		t.Fatalf("Resolve = %q, want refusal", got)
+	}
+}
+
 func TestErrorsNeverContainTheSecret(t *testing.T) {
 	stub(t)
 	t.Setenv("HEY_TEST_SPACED", "ghp_SECRET value")
@@ -87,5 +99,8 @@ func TestPersistedNeverKeepsAOneShotPipe(t *testing.T) {
 		if got := Persisted(spec); got != want {
 			t.Errorf("Persisted(%q) = %q, want %q", spec, got, want)
 		}
+	}
+	if got := Persisted("file:pat"); !filepath.IsAbs(strings.TrimPrefix(got, "file:")) {
+		t.Errorf("Persisted(file:pat) = %q, want an absolute path", got)
 	}
 }

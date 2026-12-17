@@ -16,7 +16,7 @@ hey runner run tool <args> # equivalent
 ### Credential sources
 
 `--cred` names where the token comes from. hey never looks for a token on its
-own and only sends it to the request that command makes.
+own; it is used only by the command that names it.
 
 | `--cred` value | Source | Stored? |
 |---|---|---|
@@ -35,7 +35,8 @@ hey buddy install acme/tool --cred prompt --save-cred gh-acme   # type it once, 
 Only the *source* is recorded in the bundle's `meta.json` (`env:GH_ACME_PAT`,
 `prompt`, a keeper name) — never the value — so `hey buddy update` re-reads the
 variable, re-prompts, or re-reads keeper. A piped `stdin` value cannot be read
-twice, so it is recorded as `prompt`. With no terminal, `prompt` refuses and
+twice, so it is recorded as `prompt`; a `file:` path is recorded as absolute.
+`--save-cred` stores the value only after the install it authenticated succeeds. With no terminal, `prompt` refuses and
 points at the non-interactive sources.
 
 The token reaches `git` (buddy clone) and `cnos` (keeper) through the

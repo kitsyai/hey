@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -116,6 +117,9 @@ func buddyInstall(args []string) error {
 		switch args[i] {
 		case "--cred":
 			credSpec, i = nextVal(args, i)
+			if credSpec == "" {
+				return fmt.Errorf("--cred needs a value (a keeper name, env:VAR, prompt, stdin or file:<path>)")
+			}
 		case "--save-cred":
 			saveAs, i = nextVal(args, i)
 			if saveAs == "" {
@@ -145,36 +149,37 @@ func buddyInstall(args []string) error {
 	if err := cred.Validate(credSpec); err != nil {
 		return err
 	}
+	persist := cred.Persisted(credSpec)
 	if saveAs != "" {
-		// Take the credential once from its source, keep it in keeper, and use
-		// (and record) the keeper name from here on so updates need no re-entry.
 		if credSpec == "" {
 			return fmt.Errorf("--save-cred needs a --cred source to save")
 		}
-		if err := cred.Validate(saveAs); err != nil || strings.Contains(saveAs, ":") || saveAs == cred.Prompt || saveAs == cred.Stdin {
+		if cred.Validate(saveAs) != nil || strings.Contains(saveAs, ":") || saveAs == cred.Prompt || saveAs == cred.Stdin {
 			return fmt.Errorf("--save-cred %q is not a usable keeper name", saveAs)
 		}
-		tok, err := cred.Resolve(credSpec)
-		if err != nil {
-			return err
+		persist = saveAs
+	}
+	token, err := cred.Resolve(credSpec)
+	if err != nil {
+		return err
+	}
+	// The credential is kept only once it has authenticated a real install, so
+	// a mistyped token is never stored.
+	save := func() error {
+		if saveAs == "" {
+			return nil
 		}
-		if err := keeper.Set(saveAs, tok); err != nil {
-			return err
-		}
-		credSpec = saveAs
+		return keeper.Set(saveAs, token)
 	}
 	// An owner/repo ref (e.g. acme/tool) is a source install: read the repo's
 	// checked-in hey.json and fetch the prebuilt binary for this platform.
 	if isRepoRef(ref) {
-		return buddySourceInstall(ref, credSpec)
-	}
-	if credSpec != "" {
-		tok, err := cred.Resolve(credSpec)
-		if err != nil {
+		if err := installSource(ref, token, persist); err != nil {
 			return err
 		}
-		o.token = tok
+		return save()
 	}
+	o.token = token
 	parsed, err := deploy.ParseRef(ref)
 	if err != nil {
 		return err
@@ -182,7 +187,10 @@ func buddyInstall(args []string) error {
 	if parsed.Kind == deploy.RefAppName {
 		return fmt.Errorf("buddy install takes a repo (owner/repo), a deploy ref (@scope/id), or an https manifest URL, not %q", ref)
 	}
-	return installDeployRef(parsed, o)
+	if err := installDeployRef(parsed, o); err != nil {
+		return err
+	}
+	return save()
 }
 
 // isRepoRef reports whether ref is a bare owner/repo (not a URL, not @scoped).
@@ -204,6 +212,12 @@ func buddySourceInstall(repo, credSpec string) error {
 	if err != nil {
 		return err
 	}
+	return installSource(repo, token, cred.Persisted(credSpec))
+}
+
+// installSource does the source install with an already-resolved token and
+// records persist (a credential source, never a value) for later updates.
+func installSource(repo, token, persist string) error {
 
 	fmt.Fprintf(os.Stderr, "hey: reading %s hey.json\n", repo)
 	data, err := gh.FetchContent(repo, "hey.json", "", token)
@@ -255,7 +269,7 @@ func buddySourceInstall(repo, credSpec string) error {
 	}
 
 	meta := bundleMeta{
-		ID: m.ID, Kind: "source", Repo: repo, Cred: cred.Persisted(credSpec),
+		ID: m.ID, Kind: "source", Repo: repo, Cred: persist,
 		Exec: execName, Current: m.Version, Enabled: true, Updated: time.Now(),
 	}
 	if existing, ok, _ := readMeta(m.ID); ok {
@@ -306,6 +320,9 @@ func buddyClone(args []string) error {
 		switch args[i] {
 		case "--cred":
 			credSpec, i = nextVal(args, i)
+			if credSpec == "" {
+				return fmt.Errorf("--cred needs a value (a keeper name, env:VAR, prompt, stdin or file:<path>)")
+			}
 		case "--build":
 			build, i = nextVal(args, i)
 		default:
@@ -399,22 +416,27 @@ func runInDir(dir string, c *exec.Cmd) error {
 // gitAuthEnv returns env with a one-shot Authorization header for git, passed
 // through GIT_CONFIG_* (git >= 2.31) rather than `-c` on the command line: a
 // command line is readable by every user on the machine, the environment is
-// not. Nothing is written to the clone's .git/config.
+// not. Nothing is written to the clone's .git/config. Entries the caller
+// already supplies this way (a proxy, safe.directory, …) are kept.
 func gitAuthEnv(env []string, token string) []string {
 	if token == "" {
 		return env
 	}
+	count := 0
 	out := make([]string, 0, len(env)+3)
 	for _, kv := range env {
-		if strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") || strings.HasPrefix(kv, "GIT_CONFIG_KEY_") || strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") {
+		if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_COUNT="); ok {
+			if n, err := strconv.Atoi(v); err == nil && n > 0 {
+				count = n
+			}
 			continue
 		}
 		out = append(out, kv)
 	}
 	return append(out,
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=http.extraHeader",
-		"GIT_CONFIG_VALUE_0=Authorization: Bearer "+token,
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1),
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=http.extraHeader", count),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=Authorization: Bearer %s", count, token),
 	)
 }
 

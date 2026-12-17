@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -109,16 +111,26 @@ func Resolve(spec string) (string, error) {
 		}
 		value = string(b)
 	default:
-		return keeperGet(spec)
+		v, err := keeperGet(spec)
+		if err != nil {
+			return "", err
+		}
+		value = v
 	}
 	return Clean(value)
 }
 
 // Persisted is the spec to record for later updates. A piped value cannot be
-// read again, so it is recorded as a prompt.
+// read again, so it is recorded as a prompt; a file is recorded by absolute
+// path so an update works from any directory.
 func Persisted(spec string) string {
 	if spec == Stdin {
 		return Prompt
+	}
+	if path, ok := strings.CutPrefix(spec, "file:"); ok {
+		if abs, err := filepath.Abs(path); err == nil {
+			return "file:" + abs
+		}
 	}
 	return spec
 }
@@ -182,8 +194,26 @@ func terminalSecret(prompt string) (string, error) {
 		defer tty.Close()
 		in = tty
 	}
+	// ReadPassword leaves echo off if the process is interrupted mid-read, so
+	// put the terminal back before dying on Ctrl-C.
+	fd := int(in.Fd())
+	if state, err := term.GetState(fd); err == nil {
+		interrupted := make(chan os.Signal, 1)
+		signal.Notify(interrupted, os.Interrupt)
+		done := make(chan struct{})
+		defer func() { signal.Stop(interrupted); close(done) }()
+		go func() {
+			select {
+			case <-interrupted:
+				_ = term.Restore(fd, state)
+				fmt.Fprintln(os.Stderr)
+				os.Exit(130)
+			case <-done:
+			}
+		}()
+	}
 	fmt.Fprint(os.Stderr, prompt)
-	raw, err := term.ReadPassword(int(in.Fd()))
+	raw, err := term.ReadPassword(fd)
 	fmt.Fprintln(os.Stderr)
 	if err != nil {
 		return "", fmt.Errorf("read token: %w", err)
